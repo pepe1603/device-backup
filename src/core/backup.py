@@ -2,6 +2,7 @@
 
 import shutil
 import time
+import zipfile
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -33,6 +34,7 @@ class BackupManager:
         device: DeviceInfo,
         dest: Path,
         *,
+        use_zip: bool = False,
         on_progress: Optional[Callable] = None,
     ) -> BackupSession:
         source = device.mount_point
@@ -68,6 +70,8 @@ class BackupManager:
             return session
 
         session.status = "copying"
+        if use_zip:
+            return self._zip_files(session, source, dest, regular, on_progress)
         return self._copy_files(session, source, dest, regular, dirs, on_progress)
 
     def backup_selective(
@@ -76,6 +80,7 @@ class BackupManager:
         dest: Path,
         selected_paths: List[Path],
         *,
+        use_zip: bool = False,
         on_progress: Optional[Callable] = None,
     ) -> BackupSession:
         source = device.mount_point
@@ -102,6 +107,8 @@ class BackupManager:
             return session
 
         session.status = "copying"
+        if use_zip:
+            return self._zip_files(session, source, dest, regular, on_progress)
         return self._copy_files(session, source, dest, regular, dirs, on_progress)
 
     def backup_filtered(
@@ -110,6 +117,7 @@ class BackupManager:
         dest: Path,
         filter_exts: set,
         *,
+        use_zip: bool = False,
         on_progress: Optional[Callable] = None,
     ) -> BackupSession:
         source = device.mount_point
@@ -137,6 +145,8 @@ class BackupManager:
             return session
 
         session.status = "copying"
+        if use_zip:
+            return self._zip_files(session, source, dest, regular, on_progress)
         return self._copy_files(session, source, dest, regular, dirs, on_progress)
 
     def _copy_files(
@@ -183,10 +193,54 @@ class BackupManager:
                     if on_progress:
                         on_progress(session.copied_files, session.total_files, f.path.name)
 
-                except (OSError, shutil.Error) as e:
+                except (OSError, shutil.Error):
                     session.failed_files += 1
                     continue
 
-        elapsed = time.time() - time.mktime(session.started_at.timetuple())
+        session.mark_complete()
+        return session
+
+    def _zip_files(
+        self,
+        session: BackupSession,
+        source: Path,
+        dest: Path,
+        files: List[FileInfo],
+        on_progress: Optional[Callable] = None,
+    ) -> BackupSession:
+        source = Path(source).resolve()
+        from datetime import datetime
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        zip_name = f"{session.device_label}_{stamp}.zip"
+        zip_path = dest / zip_name
+
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            with Progress(
+                TextColumn("[bold blue]{task.description}[/bold blue]"),
+                BarColumn(),
+                TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+                DownloadColumn(),
+                TransferSpeedColumn(),
+                TimeRemainingColumn(),
+                console=self.console,
+            ) as progress:
+                task = progress.add_task("Comprimiendo...", total=session.total_bytes)
+
+                for f in files:
+                    try:
+                        arcname = str(f.path.resolve().relative_to(source))
+                        zf.write(f.path, arcname)
+                        session.copied_files += 1
+                        session.copied_bytes += f.size
+                        progress.update(task, advance=f.size)
+
+                        if on_progress:
+                            on_progress(session.copied_files, session.total_files, f.path.name)
+
+                    except (OSError, zipfile.BadZipFile):
+                        session.failed_files += 1
+                        continue
+
+        session.dest_path = str(zip_path)
         session.mark_complete()
         return session

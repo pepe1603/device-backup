@@ -1,5 +1,6 @@
 """Menus interactivos para la interfaz CLI."""
 
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
 
@@ -13,9 +14,9 @@ from src.core.detector import DeviceDetector
 from src.core.scanner import FileScanner
 from src.core.backup import BackupManager
 from src.core.history import HistoryService
-from src.models.device import DeviceInfo, FileInfo
+from src.models.device import BackupSession, DeviceInfo, FileInfo
 from src.ui.console import print_success, print_error, print_warning, print_info
-from src.utils.helpers import format_size
+from src.utils.helpers import format_size, format_duration
 from src.utils.paths import PathManager
 
 
@@ -89,6 +90,7 @@ class Menus:
             return None
         self.detect_devices()
         if len(devices) == 1:
+            print_info(f"Dispositivo detectado: {devices[0].label} ({devices[0].drive})")
             return devices[0]
         choice = Prompt.ask(
             "Seleccione dispositivo",
@@ -100,31 +102,95 @@ class Menus:
     def select_dest(self) -> Optional[Path]:
         default = self.paths.output_dir
         custom = Prompt.ask(
-            f"Destino del backup",
+            "Destino del backup",
             default=str(default),
         )
         dest = Path(custom)
         dest.mkdir(parents=True, exist_ok=True)
         return dest
 
+    def ask_zip(self) -> bool:
+        choice = Prompt.ask(
+            "Formato de backup",
+            choices=["1", "2"],
+            default="1",
+        )
+        return choice == "2"
+
+    def show_summary(self, session: BackupSession, use_zip: bool) -> None:
+        if session.status == "completed":
+            status_style = "green"
+            status_text = "COMPLETADO"
+        elif session.status == "failed":
+            status_style = "red"
+            status_text = "FALLIDO"
+        else:
+            status_style = "yellow"
+            status_text = session.status.upper()
+
+        elapsed = ""
+        if session.finished_at and session.started_at:
+            diff = (session.finished_at - session.started_at).total_seconds()
+            elapsed = format_duration(diff)
+
+        fmt = "ZIP" if use_zip else "Carpeta"
+
+        lines = [
+            f"[bold]Dispositivo:[/bold] {session.device_label} ({session.device_drive})",
+            f"[bold]Origen:[/bold] {session.source_path}",
+            f"[bold]Destino:[/bold] {session.dest_path}",
+            f"[bold]Formato:[/bold] {fmt}",
+            f"",
+            f"[bold]Archivos totales:[/bold] {session.total_files}",
+            f"[bold]Archivos copiados:[/bold] [green]{session.copied_files}[/green]",
+            f"[bold]Archivos fallidos:[/bold] [red]{session.failed_files}[/red]",
+            f"[bold]Tamano total:[/bold] {format_size(session.total_bytes)}",
+            f"[bold]Tamano copiado:[/bold] {format_size(session.copied_bytes)}",
+            f"",
+            f"[bold]Duracion:[/bold] {elapsed}",
+            f"[bold]Estado:[/bold] [{status_style}]{status_text}[/{status_style}]",
+        ]
+
+        if session.total_files > 0:
+            pct = session.progress_percent
+            lines.append(f"[bold]Progreso:[/bold] {pct:.1f}%")
+
+        content = "\n".join(lines)
+        self.console.print()
+        self.console.print(
+            Panel(
+                content,
+                title="[bold cyan]RESUMEN DEL BACKUP[/bold cyan]",
+                border_style=status_style,
+                box=box.DOUBLE_EDGE,
+                padding=(1, 2),
+            )
+        )
+        self.console.print()
+
     def backup_full(self) -> None:
         device = self.select_device()
         if not device:
             return
+
+        self.console.print()
+        self.console.print("[bold cyan]Tipo de backup:[/bold cyan]")
+        self.console.print("  [yellow]1[/yellow] - Carpeta (archivos copiados)")
+        self.console.print("  [yellow]2[/yellow] - ZIP (archivo comprimido)")
+        use_zip = self.ask_zip()
+
         dest = self.select_dest()
         if not dest:
             return
 
         print_info(f"Iniciando backup completo de {device.label}...")
-        session = self.backup.backup_full(device, dest)
+        session = self.backup.backup_full(device, dest, use_zip=use_zip)
+
+        self.show_summary(session, use_zip)
 
         if session.status == "completed":
             self.history.add(session)
-            print_success(
-                f"Backup completado: {session.copied_files} archivos, "
-                f"{format_size(session.copied_bytes)} copiados"
-            )
-        elif session.status == "failed":
+        else:
             print_error("Backup fallido. Verifique el espacio y permisos.")
 
     def backup_selective(self) -> None:
@@ -171,16 +237,21 @@ class Menus:
         if not selected_paths:
             selected_paths = [f.path for f in regular]
 
+        self.console.print()
+        self.console.print("[bold cyan]Tipo de backup:[/bold cyan]")
+        self.console.print("  [yellow]1[/yellow] - Carpeta (archivos copiados)")
+        self.console.print("  [yellow]2[/yellow] - ZIP (archivo comprimido)")
+        use_zip = self.ask_zip()
+
         dest = self.select_dest()
         if not dest:
             return
 
-        session = self.backup.backup_selective(device, dest, selected_paths)
+        session = self.backup.backup_selective(device, dest, selected_paths, use_zip=use_zip)
+        self.show_summary(session, use_zip)
+
         if session.status == "completed":
             self.history.add(session)
-            print_success(
-                f"Backup selectivo completado: {session.copied_files} archivos"
-            )
         else:
             print_error("Backup selectivo fallido.")
 
@@ -214,16 +285,22 @@ class Menus:
             "6": self.scanner.CODE_EXTS,
         }
         filter_exts = filter_map.get(choice, self.scanner.IMAGE_EXTS)
+
+        self.console.print()
+        self.console.print("[bold cyan]Tipo de backup:[/bold cyan]")
+        self.console.print("  [yellow]1[/yellow] - Carpeta (archivos copiados)")
+        self.console.print("  [yellow]2[/yellow] - ZIP (archivo comprimido)")
+        use_zip = self.ask_zip()
+
         dest = self.select_dest()
         if not dest:
             return
 
-        session = self.backup.backup_filtered(device, dest, filter_exts)
+        session = self.backup.backup_filtered(device, dest, filter_exts, use_zip=use_zip)
+        self.show_summary(session, use_zip)
+
         if session.status == "completed":
             self.history.add(session)
-            print_success(
-                f"Backup filtrado completado: {session.copied_files} archivos"
-            )
         else:
             print_error("Backup filtrado fallido.")
 
