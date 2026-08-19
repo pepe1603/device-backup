@@ -99,13 +99,31 @@ class Menus:
         )
         return devices[int(choice) - 1]
 
-    def select_dest(self) -> Optional[Path]:
-        default = self.paths.output_dir
-        custom = Prompt.ask(
-            "Destino del backup",
-            default=str(default),
-        )
-        dest = Path(custom)
+    def select_dest(self, device: Optional[DeviceInfo] = None) -> Optional[Path]:
+        table = Table(title="Destino del backup", box=box.ROUNDED, show_header=True, header_style="bold cyan")
+        table.add_column("Opcion", style="bold yellow", width=8)
+        table.add_column("Destino", style="white")
+        table.add_row("1", f"En la PC (default: {self.paths.output_dir})")
+        if device:
+            table.add_row("2", f"En el mismo dispositivo ({device.label} - {device.drive})")
+        table.add_row("3", "Ruta personalizada")
+        self.console.print(table)
+
+        choices = ["1", "3"]
+        if device:
+            choices = ["1", "2", "3"]
+
+        choice = Prompt.ask("Seleccione destino", choices=choices, default="1")
+
+        if choice == "1":
+            dest = self.paths.output_dir
+        elif choice == "2" and device:
+            stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            dest = Path(device.drive) / f"Backup_{stamp}"
+        else:
+            custom = Prompt.ask("Ingrese la ruta completa del destino")
+            dest = Path(custom)
+
         dest.mkdir(parents=True, exist_ok=True)
         return dest
 
@@ -179,7 +197,7 @@ class Menus:
         self.console.print("  [yellow]2[/yellow] - ZIP (archivo comprimido)")
         use_zip = self.ask_zip()
 
-        dest = self.select_dest()
+        dest = self.select_dest(device)
         if not dest:
             return
 
@@ -243,7 +261,7 @@ class Menus:
         self.console.print("  [yellow]2[/yellow] - ZIP (archivo comprimido)")
         use_zip = self.ask_zip()
 
-        dest = self.select_dest()
+        dest = self.select_dest(device)
         if not dest:
             return
 
@@ -292,7 +310,7 @@ class Menus:
         self.console.print("  [yellow]2[/yellow] - ZIP (archivo comprimido)")
         use_zip = self.ask_zip()
 
-        dest = self.select_dest()
+        dest = self.select_dest(device)
         if not dest:
             return
 
