@@ -100,18 +100,26 @@ class Menus:
         return devices[int(choice) - 1]
 
     def select_dest(self, device: Optional[DeviceInfo] = None) -> Optional[Path]:
+        other_devices = [d for d in self.detector.detect_removable() if not device or d.drive != device.drive]
+
         table = Table(title="Destino del backup", box=box.ROUNDED, show_header=True, header_style="bold cyan")
         table.add_column("Opcion", style="bold yellow", width=8)
         table.add_column("Destino", style="white")
         table.add_row("1", f"En la PC (default: {self.paths.output_dir})")
         if device:
             table.add_row("2", f"En el mismo dispositivo ({device.label} - {device.drive})")
-        table.add_row("3", "Ruta personalizada")
+        if other_devices:
+            table.add_row("3", "En otro dispositivo extraible")
+        table.add_row("4", "Ruta personalizada")
         self.console.print(table)
 
-        choices = ["1", "3"]
-        if device:
-            choices = ["1", "2", "3"]
+        choices = ["1", "4"]
+        if device and other_devices:
+            choices = ["1", "2", "3", "4"]
+        elif device:
+            choices = ["1", "2", "4"]
+        elif other_devices:
+            choices = ["1", "3", "4"]
 
         choice = Prompt.ask("Seleccione destino", choices=choices, default="1")
 
@@ -120,6 +128,23 @@ class Menus:
         elif choice == "2" and device:
             stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M%S")
             dest = Path(device.drive) / f"Backup_{stamp}"
+        elif choice == "3" and other_devices:
+            dev_table = Table(title="Dispositivos disponibles", box=box.ROUNDED)
+            dev_table.add_column("#", style="bold yellow", width=4)
+            dev_table.add_column("Unidad", style="cyan")
+            dev_table.add_column("Etiqueta", style="white")
+            dev_table.add_column("Libre", style="green")
+            for i, d in enumerate(other_devices, 1):
+                dev_table.add_row(str(i), d.drive, d.label, format_size(d.free_space))
+            self.console.print(dev_table)
+            dev_choice = Prompt.ask(
+                "Seleccione dispositivo destino",
+                choices=[str(i) for i in range(1, len(other_devices) + 1)],
+                default="1",
+            )
+            selected_dev = other_devices[int(dev_choice) - 1]
+            stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            dest = Path(selected_dev.drive) / f"Backup_{stamp}"
         else:
             custom = Prompt.ask("Ingrese la ruta completa del destino")
             dest = Path(custom)
