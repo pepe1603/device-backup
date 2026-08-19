@@ -1,0 +1,4 @@
+rich>=13.7.0
+typer>=0.16.0
+pydantic>=2.8.0
+platformdirs>=4.2.0
