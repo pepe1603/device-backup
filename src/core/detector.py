@@ -1,8 +1,8 @@
-"""Detección de dispositivos extraíbles."""
+"""Detección de dispositivos de almacenamiento."""
 
 import os
 import platform
-import subprocess
+import string
 from pathlib import Path
 from typing import List
 
@@ -11,45 +11,58 @@ from src.utils.helpers import get_free_space, get_total_space
 
 
 class DeviceDetector:
-    """Detecta dispositivos de almacenamiento extraíbles."""
+    """Detecta dispositivos de almacenamiento."""
 
     def __init__(self):
         self.system = platform.system().lower()
 
     def detect_removable(self) -> List[DeviceInfo]:
         if self.system == "windows":
-            return self._detect_windows()
+            return self._detect_windows(only_removable=True)
         elif self.system == "linux":
             return self._detect_linux()
         elif self.system == "darwin":
             return self._detect_macos()
         return []
 
-    def _detect_windows(self) -> List[DeviceInfo]:
+    def detect_all_drives(self) -> List[DeviceInfo]:
+        if self.system == "windows":
+            return self._detect_windows(only_removable=False)
+        elif self.system == "linux":
+            return self._detect_linux()
+        elif self.system == "darwin":
+            return self._detect_macos()
+        return []
+
+    def _detect_windows(self, only_removable: bool = True) -> List[DeviceInfo]:
         devices = []
         try:
-            import string
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
             for letter in string.ascii_uppercase:
                 drive = Path(f"{letter}:\\")
                 if not drive.exists():
                     continue
                 try:
-                    import ctypes
-                    kernel32 = ctypes.windll.kernel32
                     drive_type = kernel32.GetDriveTypeW(str(drive))
-                    if drive_type == 2:
-                        total = get_total_space(drive)
-                        free = get_free_space(drive)
-                        label = self._get_windows_label(letter)
-                        fs_type = self._get_windows_fs_type(letter)
-                        devices.append(DeviceInfo(
-                            drive=f"{letter}:\\",
-                            label=label,
-                            fs_type=fs_type,
-                            total_space=total,
-                            free_space=free,
-                            is_removable=True,
-                        ))
+                    if only_removable and drive_type != 2:
+                        continue
+                    if not only_removable and drive_type not in (2, 3):
+                        continue
+                    total = get_total_space(drive)
+                    free = get_free_space(drive)
+                    if total == 0:
+                        continue
+                    label = self._get_windows_label(letter)
+                    fs_type = self._get_windows_fs_type(letter)
+                    devices.append(DeviceInfo(
+                        drive=f"{letter}:\\",
+                        label=label,
+                        fs_type=fs_type,
+                        total_space=total,
+                        free_space=free,
+                        is_removable=(drive_type == 2),
+                    ))
                 except (OSError, ValueError):
                     continue
         except Exception:

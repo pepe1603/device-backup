@@ -100,7 +100,8 @@ class Menus:
         return devices[int(choice) - 1]
 
     def select_dest(self, device: Optional[DeviceInfo] = None) -> Optional[Path]:
-        other_devices = [d for d in self.detector.detect_removable() if not device or d.drive != device.drive]
+        all_drives = self.detector.detect_all_drives()
+        other_drives = [d for d in all_drives if not device or d.drive != device.drive]
 
         table = Table(title="Destino del backup", box=box.ROUNDED, show_header=True, header_style="bold cyan")
         table.add_column("Opcion", style="bold yellow", width=8)
@@ -108,17 +109,17 @@ class Menus:
         table.add_row("1", f"En la PC (default: {self.paths.output_dir})")
         if device:
             table.add_row("2", f"En el mismo dispositivo ({device.label} - {device.drive})")
-        if other_devices:
-            table.add_row("3", "En otro dispositivo extraible")
+        if other_drives:
+            table.add_row("3", "En otro disco/dispositivo")
         table.add_row("4", "Ruta personalizada")
         self.console.print(table)
 
         choices = ["1", "4"]
-        if device and other_devices:
+        if device and other_drives:
             choices = ["1", "2", "3", "4"]
         elif device:
             choices = ["1", "2", "4"]
-        elif other_devices:
+        elif other_drives:
             choices = ["1", "3", "4"]
 
         choice = Prompt.ask("Seleccione destino", choices=choices, default="1")
@@ -126,24 +127,32 @@ class Menus:
         if choice == "1":
             dest = self.paths.output_dir
         elif choice == "2" and device:
-            stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            from datetime import datetime
+            stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
             dest = Path(device.drive) / f"Backup_{stamp}"
-        elif choice == "3" and other_devices:
-            dev_table = Table(title="Dispositivos disponibles", box=box.ROUNDED)
+        elif choice == "3" and other_drives:
+            dev_table = Table(title="Discos disponibles", box=box.ROUNDED)
             dev_table.add_column("#", style="bold yellow", width=4)
             dev_table.add_column("Unidad", style="cyan")
             dev_table.add_column("Etiqueta", style="white")
+            dev_table.add_column("Espacio total", style="dim")
             dev_table.add_column("Libre", style="green")
-            for i, d in enumerate(other_devices, 1):
-                dev_table.add_row(str(i), d.drive, d.label, format_size(d.free_space))
+            dev_table.add_column("Tipo", style="yellow")
+            for i, d in enumerate(other_drives, 1):
+                tipo = "Extraible" if d.is_removable else "Local"
+                dev_table.add_row(
+                    str(i), d.drive, d.label,
+                    format_size(d.total_space), format_size(d.free_space), tipo,
+                )
             self.console.print(dev_table)
             dev_choice = Prompt.ask(
-                "Seleccione dispositivo destino",
-                choices=[str(i) for i in range(1, len(other_devices) + 1)],
+                "Seleccione disco destino",
+                choices=[str(i) for i in range(1, len(other_drives) + 1)],
                 default="1",
             )
-            selected_dev = other_devices[int(dev_choice) - 1]
-            stamp = __import__("datetime").datetime.now().strftime("%Y-%m-%d_%H%M%S")
+            selected_dev = other_drives[int(dev_choice) - 1]
+            from datetime import datetime
+            stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
             dest = Path(selected_dev.drive) / f"Backup_{stamp}"
         else:
             custom = Prompt.ask("Ingrese la ruta completa del destino")
@@ -211,6 +220,30 @@ class Menus:
         )
         self.console.print()
 
+    def confirm_backup(self, device: DeviceInfo, dest: Path, use_zip: bool, file_count: int = 0, total_size: int = 0) -> bool:
+        fmt = "ZIP" if use_zip else "Carpeta"
+        lines = [
+            f"[bold]Dispositivo origen:[/bold] {device.label} ({device.drive})",
+            f"[bold]Destino:[/bold] {dest}",
+            f"[bold]Formato:[/bold] {fmt}",
+        ]
+        if file_count > 0:
+            lines.append(f"[bold]Archivos a respaldar:[/bold] {file_count}")
+            lines.append(f"[bold]Tamano estimado:[/bold] {format_size(total_size)}")
+
+        content = "\n".join(lines)
+        self.console.print()
+        self.console.print(
+            Panel(
+                content,
+                title="[bold yellow]CONFIRMAR BACKUP[/bold yellow]",
+                border_style="yellow",
+                box=box.ROUNDED,
+                padding=(1, 2),
+            )
+        )
+        return Confirm.ask("Desea continuar con el backup?")
+
     def backup_full(self) -> None:
         device = self.select_device()
         if not device:
@@ -226,7 +259,15 @@ class Menus:
         if not dest:
             return
 
-        print_info(f"Iniciando backup completo de {device.label}...")
+        print_info("Escaneando archivos del dispositivo...")
+        files = self.scanner.scan_directory(device.mount_point, recursive=True)
+        regular = [f for f in files if not f.is_dir]
+        total_size = sum(f.size for f in regular)
+
+        if not self.confirm_backup(device, dest, use_zip, len(regular), total_size):
+            print_warning("Backup cancelado por el usuario.")
+            return
+
         session = self.backup.backup_full(device, dest, use_zip=use_zip)
 
         self.show_summary(session, use_zip)
@@ -280,6 +321,8 @@ class Menus:
         if not selected_paths:
             selected_paths = [f.path for f in regular]
 
+        selected_size = sum(f.size for f in regular if f.path in selected_paths)
+
         self.console.print()
         self.console.print("[bold cyan]Tipo de backup:[/bold cyan]")
         self.console.print("  [yellow]1[/yellow] - Carpeta (archivos copiados)")
@@ -288,6 +331,10 @@ class Menus:
 
         dest = self.select_dest(device)
         if not dest:
+            return
+
+        if not self.confirm_backup(device, dest, use_zip, len(selected_paths), selected_size):
+            print_warning("Backup cancelado por el usuario.")
             return
 
         session = self.backup.backup_selective(device, dest, selected_paths, use_zip=use_zip)
@@ -329,6 +376,11 @@ class Menus:
         }
         filter_exts = filter_map.get(choice, self.scanner.IMAGE_EXTS)
 
+        print_info("Escaneando archivos del dispositivo...")
+        files = self.scanner.scan_directory(device.mount_point, recursive=True, filter_exts=filter_exts)
+        regular = [f for f in files if not f.is_dir]
+        total_size = sum(f.size for f in regular)
+
         self.console.print()
         self.console.print("[bold cyan]Tipo de backup:[/bold cyan]")
         self.console.print("  [yellow]1[/yellow] - Carpeta (archivos copiados)")
@@ -337,6 +389,10 @@ class Menus:
 
         dest = self.select_dest(device)
         if not dest:
+            return
+
+        if not self.confirm_backup(device, dest, use_zip, len(regular), total_size):
+            print_warning("Backup cancelado por el usuario.")
             return
 
         session = self.backup.backup_filtered(device, dest, filter_exts, use_zip=use_zip)
