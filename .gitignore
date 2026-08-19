@@ -47,6 +47,7 @@ exports/
 backups/
 *.log
 logs/
+*.zip
 
 # OS
 .DS_Store
